@@ -21,6 +21,13 @@ export const DEFAULT_SETTINGS = {
   mode: 'handsfree', // 'handsfree' | 'ptt'
   muted: false,
   level: 'B1',
+  // Voz del interlocutor
+  ttsProvider: 'system', // 'system' | 'openai' | 'gemini'
+  ttsVoiceOpenai: 'auto',
+  ttsVoiceGemini: 'auto',
+  openaiTtsModel: 'gpt-4o-mini-tts',
+  geminiTtsModel: 'gemini-2.5-flash-preview-tts',
+  systemVoice: '', // '' = automática (mejor voz disponible)
 };
 
 export const dayKey = (d = new Date()) => {

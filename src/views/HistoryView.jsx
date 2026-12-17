@@ -3,6 +3,7 @@ import { History, Download, Upload, Trash2, Volume2, Vault, ChevronRight, Calend
 import { Card, SectionTitle, LevelPill, formatDate, formatTime, Segmented } from '../components/ui.jsx';
 import Heatmap from '../components/Heatmap.jsx';
 import { VoiceEngine } from '../utils/voiceEngine.js';
+import { voiceOptions } from '../utils/ttsClient.js';
 import { downloadJSON, vaultExportPayload, fullBackupPayload } from '../utils/storage.js';
 
 export default function HistoryView({ state, onOpenCall, onDeletePhrase, onImport, toast }) {
@@ -97,7 +98,7 @@ export default function HistoryView({ state, onOpenCall, onDeletePhrase, onImpor
                 {v.original && <p className="mt-1 text-xs text-zinc-500 line-through decoration-zinc-600">{v.original}</p>}
                 <p className="mt-1 text-[11px] text-zinc-600">{v.context} · {formatDate(v.date)}</p>
               </div>
-              <button onClick={() => engineRef.current?.speak(v.native, { lang: settings.accent, rate: settings.rate })} className="grid h-9 w-9 place-items-center rounded-xl border border-white/10 text-zinc-300 hover:text-[#14FFEC]" aria-label="Escuchar"><Volume2 className="h-4 w-4" /></button>
+              <button onClick={() => engineRef.current?.speak(v.native, voiceOptions(settings))} className="grid h-9 w-9 place-items-center rounded-xl border border-white/10 text-zinc-300 hover:text-[#14FFEC]" aria-label="Escuchar"><Volume2 className="h-4 w-4" /></button>
               <button onClick={() => onDeletePhrase(v.id)} className="grid h-9 w-9 place-items-center rounded-xl border border-white/10 text-zinc-500 hover:text-rose-400" aria-label="Eliminar"><Trash2 className="h-4 w-4" /></button>
             </Card>
           ))}

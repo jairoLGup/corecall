@@ -8,6 +8,7 @@ import VoiceOrb from '../components/VoiceOrb.jsx';
 import { Segmented, formatTime } from '../components/ui.jsx';
 import { VoiceEngine, isRecognitionSupported, requestMicPermission } from '../utils/voiceEngine.js';
 import { LocalSimulator, aiReply, hintFor } from '../utils/aiClient.js';
+import { voiceOptions } from '../utils/ttsClient.js';
 import { detectBackpack, detectObjectives, words } from '../utils/conversationAnalyzer.js';
 import * as juice from '../utils/audioJuice.js';
 
@@ -65,6 +66,7 @@ export default function CallView({ scenario, settings, backpack, aiMode, muted, 
   const closingRef = useRef(false);
   const busyRef = useRef(false);
   const usingFallbackRef = useRef(false);
+  const cloudWarnedRef = useRef(false);
   const pressRef = useRef({ t: 0, ignoreUp: false });
   const energyTimer = useRef(null);
   const spyTimer = useRef(null);
@@ -121,13 +123,15 @@ export default function CallView({ scenario, settings, backpack, aiMode, muted, 
       turnsRef.current.push(turn);
       setLastAi(text);
     }
-    go('speaking');
-    const t0 = Date.now();
-    await engine.speak(text, { lang: s.accent, rate: s.rate * rateMul });
-    if (turn) turn.durationMs = Math.max(0, Date.now() - t0 - 350);
+    const opts = voiceOptions(s, scenario.rol_ia.nombre, rateMul);
+    if (cloudWarnedRef.current) opts.cloud = null; // la voz IA falló: resto de la llamada con voz del sistema
+    // Con voz IA mostramos "pensando" hasta que el audio empieza a sonar
+    go(opts.cloud ? 'thinking' : 'speaking');
+    const res = await engine.speak(text, opts);
+    if (turn) turn.durationMs = res?.durationMs || 0;
     if (token !== speakTokenRef.current || endedRef.current) return;
     afterAiSpoke();
-  }, [afterAiSpoke]);
+  }, [afterAiSpoke, scenario]);
 
   // ───────── Turno del usuario ─────────
   const handleUserText = useCallback(async (raw, durationMs = 0) => {
@@ -200,6 +204,14 @@ export default function CallView({ scenario, settings, backpack, aiMode, muted, 
     const runId = ++runRef.current;
     endedRef.current = false;
     const engine = new VoiceEngine({
+      onSpeakStart: () => {
+        if (runRef.current === runId && !endedRef.current && phaseRef.current === 'thinking') go('speaking');
+      },
+      onCloudError: (err) => {
+        if (cloudWarnedRef.current) return;
+        cloudWarnedRef.current = true;
+        toast(`Voz IA no disponible (${String(err?.message || err).slice(0, 50)}). Uso la voz del sistema.`, 'bad');
+      },
       onInterim: (t) => setWordCount(words(t).length),
       onEnergy: () => {
         setEnergy(0.55 + Math.random() * 0.45);
@@ -505,7 +517,7 @@ export default function CallView({ scenario, settings, backpack, aiMode, muted, 
                 <button onClick={() => setQuickOpen(false)} className="text-zinc-500" aria-label="Cerrar"><X className="h-5 w-5" /></button>
               </div>
               <QuickRow label="Acento">
-                <Segmented value={settings.accent} onChange={(v) => onSettings({ accent: v })} options={[{ value: 'en-US', label: 'US' }, { value: 'en-GB', label: 'UK' }, { value: 'en-AU', label: 'AU' }]} />
+                <Segmented value={settings.accent} onChange={(v) => onSettings({ accent: v, systemVoice: '' })} options={[{ value: 'en-US', label: 'US' }, { value: 'en-GB', label: 'UK' }, { value: 'en-AU', label: 'AU' }]} />
               </QuickRow>
               <QuickRow label="Velocidad">
                 <Segmented value={settings.rate} onChange={(v) => onSettings({ rate: v })} options={[{ value: 0.85, label: '0.85x' }, { value: 1, label: '1.0x' }, { value: 1.15, label: '1.15x' }]} />

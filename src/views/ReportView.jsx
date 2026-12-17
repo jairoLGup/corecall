@@ -7,6 +7,7 @@ import {
 import { Card, Button, LevelPill, formatTime, formatDate } from '../components/ui.jsx';
 import { tokenizeMarked } from '../utils/conversationAnalyzer.js';
 import { VoiceEngine } from '../utils/voiceEngine.js';
+import { voiceOptions } from '../utils/ttsClient.js';
 
 const TYPE_STYLE = {
   good: { label: 'Natural', ring: 'border-emerald-400/25', dot: 'bg-emerald-400', text: 'text-emerald-300' },
@@ -45,7 +46,7 @@ export default function ReportView({ report, vault, settings, onSavePhrase, onRe
 
   const play = async (text, key) => {
     setPlaying(key);
-    await engineRef.current?.speak(text, { lang: settings.accent, rate: settings.rate });
+    await engineRef.current?.speak(text, voiceOptions(settings, r.personaje));
     setPlaying((p) => (p === key ? null : p));
   };
 

@@ -9,7 +9,7 @@ let muted = false;
 export function setMuted(v) { muted = !!v; }
 export function isMuted() { return muted; }
 
-function getCtx() {
+export function getCtx() {
   if (typeof window === 'undefined') return null;
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return null;

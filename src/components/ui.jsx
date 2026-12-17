@@ -30,7 +30,7 @@ export function Card({ className = '', children, ...rest }) {
 }
 
 export function Button({ variant = 'primary', size = 'md', className = '', children, ...rest }) {
-  const base = 'inline-flex items-center justify-center gap-2 font-semibold rounded-2xl transition active:scale-[0.97] disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#14FFEC]/60';
+  const base = 'inline-flex items-center justify-center gap-2 whitespace-nowrap font-semibold rounded-2xl transition active:scale-[0.97] disabled:opacity-40 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#14FFEC]/60';
   const sizes = { sm: 'h-9 px-3 text-sm', md: 'h-11 px-4 text-sm', lg: 'h-14 px-6 text-base' };
   const variants = {
     primary: 'bg-[#14FFEC] text-[#0b0b0d] hover:bg-[#5ffff3] shadow-[0_0_30px_rgba(20,255,236,0.25)]',

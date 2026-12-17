@@ -8,6 +8,9 @@
 //  4. destroy() limpia recognition, speechSynthesis.cancel() y todos los timers.
 // ─────────────────────────────────────────────────────────────
 
+import { synthesize } from './ttsClient.js';
+import { getCtx } from './audioJuice.js';
+
 export const ECHO_BUFFER_MS = 350;
 
 export function getRecognitionCtor() {
@@ -45,28 +48,67 @@ export function loadVoices() {
   });
 }
 
+// Voces preferidas por acento (las más naturales de iOS/macOS, Chrome y Windows)
 const PREFERRED = {
-  'en-US': ['Samantha', 'Google US English', 'Ava', 'Allison', 'Microsoft Aria', 'Microsoft Jenny', 'Alex'],
-  'en-GB': ['Daniel', 'Google UK English Female', 'Google UK English Male', 'Serena', 'Kate', 'Microsoft Sonia', 'Arthur'],
-  'en-AU': ['Karen', 'Lee', 'Catherine', 'Microsoft Natasha', 'Google Australian English'],
+  'en-US': ['Ava', 'Zoe', 'Evan', 'Nathan', 'Allison', 'Susan', 'Tom', 'Google US English', 'Microsoft Aria', 'Microsoft Jenny', 'Microsoft Guy', 'Samantha'],
+  'en-GB': ['Serena', 'Daniel', 'Kate', 'Oliver', 'Arthur', 'Martha', 'Stephanie', 'Google UK English Female', 'Google UK English Male', 'Microsoft Sonia', 'Microsoft Ryan'],
+  'en-AU': ['Karen', 'Lee', 'Matilda', 'Catherine', 'Google Australian English', 'Microsoft Natasha', 'Microsoft William'],
 };
+// Voces de broma o muy robóticas de Apple (Eloquence / novedad): nunca por defecto
+const NOVELTY = /\b(albert|bad news|bahh|bells|boing|bubbles|cellos|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|eddy|flo|grandma|grandpa|reed|rocko|sandy|shelley|fred|junior|ralph|kathy|princess|deranged|hysterical|pipe organ)\b/i;
 
-export function pickVoice(lang = 'en-US') {
-  const voices = voicesCache.length ? voicesCache : (isSynthesisSupported() ? window.speechSynthesis.getVoices() : []);
-  const norm = (l) => (l || '').replace('_', '-').toLowerCase();
-  const exact = voices.filter((v) => norm(v.lang) === lang.toLowerCase());
-  for (const name of PREFERRED[lang] || []) {
-    const hit = exact.find((v) => v.name.includes(name));
+const normLang = (l) => (l || '').replace('_', '-').toLowerCase();
+
+/** Puntuación de calidad de una voz: más alto = más natural. */
+export function voiceScore(v, lang = 'en-US') {
+  if (!v) return -999;
+  let s = 0;
+  const l = normLang(v.lang);
+  if (l === lang.toLowerCase()) s += 50;
+  else if (l.startsWith('en')) s += 10;
+  else return -999;
+  if (/premium/i.test(v.name)) s += 45;
+  else if (/enhanced|neural|natural|siri/i.test(v.name)) s += 35;
+  else if (/google/i.test(v.name)) s += 25;
+  else if (/microsoft .*online/i.test(v.name)) s += 30;
+  const pref = (PREFERRED[lang] || []).findIndex((n) => v.name.includes(n));
+  if (pref >= 0) s += 15 - pref;
+  if (NOVELTY.test(v.name)) s -= 200;
+  return s;
+}
+
+function allVoices() {
+  return voicesCache.length ? voicesCache : (isSynthesisSupported() ? window.speechSynthesis.getVoices() : []);
+}
+
+/** Voces en inglés ordenadas de mejor a peor (para el selector de Ajustes). */
+export function listVoices(lang = 'en-US') {
+  return allVoices()
+    .filter((v) => normLang(v.lang).startsWith('en') && !NOVELTY.test(v.name))
+    .map((v) => ({ voice: v, score: voiceScore(v, lang) }))
+    .sort((a, b) => b.score - a.score)
+    .map(({ voice, score }) => ({ name: voice.name, lang: voice.lang, quality: score >= 85 ? 'premium' : score >= 70 ? 'buena' : 'básica' }));
+}
+
+export function pickVoice(lang = 'en-US', preferredName = '') {
+  const voices = allVoices();
+  if (preferredName) {
+    const hit = voices.find((v) => v.name === preferredName);
     if (hit) return hit;
   }
-  const enhanced = exact.find((v) => /enhanced|premium|natural|neural/i.test(v.name));
-  return enhanced || exact[0] || voices.find((v) => norm(v.lang).startsWith('en')) || null;
+  let best = null;
+  let bestScore = -Infinity;
+  for (const v of voices) {
+    const sc = voiceScore(v, lang);
+    if (sc > bestScore) { best = v; bestScore = sc; }
+  }
+  return bestScore > -999 ? best : null;
 }
 
 /**
  * VoiceEngine
  * callbacks: onListenStart, onInterim(text), onEnergy(), onFinal({text, durationMs}),
- *            onSpeakStart, onSpeakEnd({durationMs}), onError(code)
+ *            onSpeakStart, onSpeakEnd({durationMs}), onError(code), onCloudError(err)
  */
 export class VoiceEngine {
   constructor(callbacks = {}) {
@@ -85,64 +127,119 @@ export class VoiceEngine {
     this.speakSafetyTimer = null;
     this.echoTimer = null;
     this.utterance = null;
+    this.source = null;
+    this.speakId = 0;
+    this.pendingResolve = null;
     this.destroyed = false;
     this.restartCount = 0;
   }
 
   // ───────── TTS ─────────
-  /** Habla un texto. Detiene SIEMPRE el micrófono antes. Resuelve en onend + buffer anti-eco. */
-  speak(text, { lang = 'en-US', rate = 1 } = {}) {
+  /**
+   * Habla un texto. Detiene SIEMPRE el micrófono antes.
+   * Resuelve con { durationMs } en onend + buffer anti-eco de 350 ms.
+   * opts: { lang, rate, voiceName, cloud } — `cloud` = config de voz IA (ver ttsClient.js)
+   */
+  speak(text, opts = {}) {
     this.stopListening(true);
+    this.stopSpeaking();
     const clean = cleanForSpeech(text);
+    const id = ++this.speakId;
     return new Promise((resolve) => {
-      if (this.destroyed || !clean || !isSynthesisSupported()) {
-        // Sin TTS: simulamos duración de lectura
-        const ms = Math.min(6000, 400 + clean.split(' ').length * 280);
-        this.cb.onSpeakStart?.();
-        this.echoTimer = setTimeout(() => { this.cb.onSpeakEnd?.({ durationMs: ms }); resolve(); }, ms);
-        return;
-      }
-      const synth = window.speechSynthesis;
-      synth.cancel();
-      const u = new SpeechSynthesisUtterance(clean);
-      const voice = pickVoice(lang);
-      if (voice) u.voice = voice;
-      u.lang = lang;
-      u.rate = rate;
-      u.pitch = 1;
-      this.utterance = u; // referencia viva (bug de GC en Chrome)
-      let started = 0;
+      this.pendingResolve = resolve;
+      const done = (durationMs) => {
+        if (id !== this.speakId) return; // reemplazado o cancelado
+        clearTimeout(this.speakSafetyTimer);
+        // Buffer anti-eco: esperamos 350 ms antes de devolver el control.
+        this.echoTimer = setTimeout(() => {
+          if (id !== this.speakId) return;
+          this.pendingResolve = null;
+          this.cb.onSpeakEnd?.({ durationMs });
+          resolve({ durationMs });
+        }, ECHO_BUFFER_MS);
+      };
+      if (this.destroyed || !clean) { done(0); return; }
+      if (opts.cloud) this._speakCloud(id, clean, opts, done);
+      else this._speakSystem(id, clean, opts, done);
+    });
+  }
+
+  async _speakCloud(id, clean, opts, done) {
+    try {
+      const buffer = await synthesize(opts.cloud, clean, { lang: opts.lang, rate: opts.rate ?? 1 });
+      if (id !== this.speakId || this.destroyed) return;
+      const ctx = getCtx();
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(ctx.destination);
+      this.source = src;
+      const started = Date.now();
       let finished = false;
       const finish = () => {
         if (finished) return;
         finished = true;
-        clearTimeout(this.speakSafetyTimer);
-        const durationMs = started ? Date.now() - started : 0;
-        this.utterance = null;
-        // Buffer anti-eco: esperamos 350 ms antes de devolver el control.
-        this.echoTimer = setTimeout(() => {
-          this.cb.onSpeakEnd?.({ durationMs });
-          resolve();
-        }, ECHO_BUFFER_MS);
+        if (this.source === src) this.source = null;
+        done(Date.now() - started);
       };
-      u.onstart = () => { started = Date.now(); this.cb.onSpeakStart?.(); };
-      u.onend = finish;
-      u.onerror = finish;
-      // Red de seguridad: algunos navegadores (iOS/Chrome) no disparan onend.
-      const words = clean.split(/\s+/).length;
-      const estMs = (words / (2.6 * rate)) * 1000 + 4000;
-      this.speakSafetyTimer = setTimeout(() => { synth.cancel(); finish(); }, estMs);
-      synth.speak(u);
-      // iOS a veces queda en pausa
-      if (synth.paused) synth.resume();
-    });
+      src.onended = finish;
+      this.speakSafetyTimer = setTimeout(() => { try { src.stop(); } catch { /* noop */ } finish(); }, buffer.duration * 1000 + 3000);
+      this.cb.onSpeakStart?.();
+      src.start();
+    } catch (err) {
+      if (id !== this.speakId || this.destroyed) return;
+      this.cb.onCloudError?.(err);
+      this._speakSystem(id, clean, opts, done); // respaldo: voz del sistema
+    }
   }
 
+  _speakSystem(id, clean, { lang = 'en-US', rate = 1, voiceName = '' }, done) {
+    if (!isSynthesisSupported()) {
+      // Sin TTS: simulamos duración de lectura
+      const ms = Math.min(6000, 400 + clean.split(' ').length * 280);
+      this.cb.onSpeakStart?.();
+      this.speakSafetyTimer = setTimeout(() => done(ms), ms);
+      return;
+    }
+    const synth = window.speechSynthesis;
+    synth.cancel();
+    const u = new SpeechSynthesisUtterance(clean);
+    const voice = pickVoice(lang, voiceName);
+    if (voice) u.voice = voice;
+    u.lang = voice?.lang || lang;
+    u.rate = rate;
+    u.pitch = 1;
+    this.utterance = u; // referencia viva (bug de GC en Chrome)
+    let started = 0;
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      this.utterance = null;
+      done(started ? Date.now() - started : 0);
+    };
+    u.onstart = () => { started = Date.now(); this.cb.onSpeakStart?.(); };
+    u.onend = finish;
+    u.onerror = finish;
+    // Red de seguridad: algunos navegadores (iOS/Chrome) no disparan onend.
+    const words = clean.split(/\s+/).length;
+    const estMs = (words / (2.6 * rate)) * 1000 + 4000;
+    this.speakSafetyTimer = setTimeout(() => { synth.cancel(); finish(); }, estMs);
+    synth.speak(u);
+    // iOS a veces queda en pausa
+    if (synth.paused) synth.resume();
+  }
+
+  /** Corta la voz actual (sistema o IA). La promesa pendiente se resuelve al instante. */
   stopSpeaking() {
+    this.speakId++;
     clearTimeout(this.speakSafetyTimer);
     clearTimeout(this.echoTimer);
-    if (isSynthesisSupported()) window.speechSynthesis.cancel();
+    if (this.source) { try { this.source.stop(); } catch { /* noop */ } this.source = null; }
+    if (isSynthesisSupported() && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) window.speechSynthesis.cancel();
     this.utterance = null;
+    const r = this.pendingResolve;
+    this.pendingResolve = null;
+    if (r) r({ durationMs: 0, cancelled: true });
   }
 
   // ───────── STT ─────────
@@ -155,7 +252,7 @@ export class VoiceEngine {
     const Ctor = getRecognitionCtor();
     if (!Ctor) { this.cb.onError?.('unsupported'); return false; }
     // Nunca escuchar mientras la IA habla
-    if (isSynthesisSupported() && window.speechSynthesis.speaking) this.stopSpeaking();
+    if (this.source || (isSynthesisSupported() && window.speechSynthesis.speaking)) this.stopSpeaking();
     this.stopListening(true);
 
     this.wantListening = true;
